@@ -123,6 +123,15 @@ button { cursor: pointer; }
 #typed { display: flex; gap: 8px; padding: 8px; }
 #typed input { flex: 1; min-width: 0; }
 
+#link-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+#link-preset { flex: 1; min-height: 44px; }
+
 #talk { width: 100%; }
 .row { display: flex; gap: 8px; margin-top: 16px; }
 .row button { flex: 1; }

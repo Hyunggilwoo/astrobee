@@ -18,6 +18,9 @@ def test_stop_bar_reserves_its_own_height_and_the_safe_area():
 
 def test_confirm_shows_the_command_being_sent():
     assert 'statusEl.textContent = "Moving. " + pending' in JS
+    assert 'statusEl.textContent = "In flight. " + pending' in JS
+    assert "telemetry_age_s" in JS
+    assert "body.uplink" in JS
     assert "body.activity" in JS
     assert "activity.step" in JS
     assert 'pending && (body.busy || (body.last || "") === heldLast)' in JS

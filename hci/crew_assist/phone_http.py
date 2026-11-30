@@ -91,6 +91,9 @@ class PhoneHandler(BaseHTTPRequestHandler):
         if path == "/api/confirm":
             self._confirm(client)
             return
+        if path == "/api/link":
+            self._link(client)
+            return
         if path == "/api/cancel":
             self.ctrl.cancel_preview(client, str(self._body().get("preview_id", "")))
             self._json(200, {"ok": True})
@@ -202,6 +205,15 @@ class PhoneHandler(BaseHTTPRequestHandler):
             self._json(403, {"error": str(exc)})
         except KeyError:
             self._json(404, {"error": "preview expired"})
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+
+    def _link(self, client: str) -> None:
+        name = str(self._body().get("preset") or "")
+        try:
+            self._json(200, self.ctrl.set_preset(name))
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
 
     def _voice(self, client: str) -> None:
         body = self._body()
@@ -329,12 +341,14 @@ def _camera_loop(ctrl: PhoneController, stop: threading.Event) -> None:
 
         def on_image(msg, ctrl=ctrl):
             try:
-                ctrl.camera_png = ac.png_bytes(
-                    msg.width,
-                    msg.height,
-                    msg.encoding,
-                    msg.step,
-                    bytes(msg.data),
+                ctrl.observe_camera(
+                    ac.png_bytes(
+                        msg.width,
+                        msg.height,
+                        msg.encoding,
+                        msg.step,
+                        bytes(msg.data),
+                    )
                 )
             except Exception:
                 return
@@ -396,8 +410,8 @@ def main(argv=None) -> int:
     print("hci phone: http://%s:%d" % (args.host, args.port), flush=True)
     print("hci phone pairing code: %s" % ctrl.code, flush=True)
     print(
-        "hci phone: one controller; STOP skips read-back; dead-man %.1fs"
-        % args.heartbeat,
+        "hci phone: one controller; STOP skips read-back; dead-man %.1fs; link %s"
+        % (args.heartbeat, ctrl.link.label),
         flush=True,
     )
     try:

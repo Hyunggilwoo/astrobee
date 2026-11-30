@@ -53,6 +53,8 @@ run_step "ruff unused imports" python3 -m ruff check --config hci/ruff.toml \
 
 run_step "pytest" bash -c 'cd hci/crew_assist && python3 -m pytest -q'
 
+run_step "link delay" bash -c 'cd hci/crew_assist && python3 -m pytest -q tests/test_link_delay.py'
+
 if [[ "${SIM}" == "1" ]]; then
   run_step "sim stack" bash -c '
     if curl -sf --max-time 3 http://127.0.0.1:8090/api/health >/dev/null; then
