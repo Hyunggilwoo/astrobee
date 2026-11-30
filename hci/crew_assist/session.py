@@ -70,7 +70,8 @@ class CrewSession:
     def busy(self) -> bool:
         return self._busy.is_set() or not self._q.empty()
 
-    def stop(self, why: str = "stop") -> ac.AckResult:
+    def drop_queued(self) -> int:
+        """Remove intents that have not started. The running one keeps going."""
         dropped = 0
         while True:
             try:
@@ -82,6 +83,10 @@ class CrewSession:
                 self._q.put(None)
                 break
             dropped += 1
+        return dropped
+
+    def stop(self, why: str = "stop") -> ac.AckResult:
+        dropped = self.drop_queued()
         self.echo(
             "! %s -> stopAllMotion%s"
             % (why, " (dropped %d queued)" % dropped if dropped else "")

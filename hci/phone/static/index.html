@@ -31,6 +31,15 @@
     <p class="hint">Tap the camera, or tap the JEM map. Nothing moves until Confirm.</p>
     <div id="map" aria-label="JEM top-down map"></div>
     <p id="status" class="status">Waiting for the robot.</p>
+    <p id="link" class="hint">Link off · telemetry live</p>
+    <label id="link-row">Ground link
+      <select id="link-preset" aria-label="Ground link delay">
+        <option value="off">Off</option>
+        <option value="iss-short">ISS short · 1s</option>
+        <option value="iss-typical">ISS typical · 2s</option>
+        <option value="iss-long">ISS long · 3s</option>
+      </select>
+    </label>
     <p id="pose" class="pose">pose —</p>
     <div class="grid">
       <button type="button" data-command="undock">Undock</button>

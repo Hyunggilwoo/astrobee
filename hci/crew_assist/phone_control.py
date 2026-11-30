@@ -18,6 +18,7 @@ import astrobee_cmd as ac
 import bridge_codec as codec
 import hci_config
 from intent_parser import Intent, IntentParser, ParseError
+from link_delay import DelayBuffer, LinkModel, Uplink
 from sequencer import Sequencer
 from session import CrewSession
 
@@ -181,18 +182,25 @@ class PhoneController:
         backend: ac.Backend,
         code: Optional[str] = None,
         heartbeat_s: float = DEFAULT_HEARTBEAT_S,
+        link: Optional[LinkModel] = None,
+        clock=None,
     ):
         self.session = session
         self.parser = parser
         self.backend = backend
         self.code = code or "%06d" % secrets.randbelow(1000000)
         self.heartbeat_s = heartbeat_s
+        self.clock = clock or time.monotonic
+        self.link = link or LinkModel.from_env()
+        self._poses = DelayBuffer(self.link, self.clock)
+        self._cameras = DelayBuffer(self.link, self.clock)
+        self.uplink = Uplink(self.link, self._deliver, self.clock)
+        self.link_error = None
         self._lock = threading.Lock()
         self.clients: Dict[str, dict] = {}
         self.controller_id: Optional[str] = None
         self.last_beat = 0.0
         self.previews: Dict[str, Intent] = {}
-        self.camera_png: Optional[bytes] = None
         self.last_dead_man_s: Optional[float] = None
         self.dead_man_count = 0
         self._closed = threading.Event()
@@ -203,8 +211,26 @@ class PhoneController:
 
     def close(self) -> None:
         self._closed.set()
+        self.uplink.cancel_all()
         self._watch.join(1.0)
         self.session.close()
+
+    def set_preset(self, name: str) -> dict:
+        """Switch the ground-link preset. Unknown names leave the link unchanged."""
+        model = LinkModel.from_preset(name)
+        self.link = model
+        self.uplink.link = model
+        self._poses.link = model
+        self._cameras.link = model
+        return self.link.public()
+
+    def observe_camera(self, png: bytes) -> None:
+        self._cameras.push(png)
+
+    @property
+    def camera_png(self):
+        _age, png = self._cameras.latest()
+        return png
 
     def check_code(self, code: str) -> bool:
         if not code or len(code) != len(self.code):
@@ -260,7 +286,7 @@ class PhoneController:
         import point_fly
 
         try:
-            plan = point_fly.build_plan(spec, self.backend.current_pose())
+            plan = point_fly.build_plan(spec, self._planning_pose())
         except point_fly.PlanError as exc:
             raise ValueError(str(exc)) from exc
         intent = Intent(
@@ -286,12 +312,17 @@ class PhoneController:
             intent = self.previews.pop(preview_id, None)
         if intent is None:
             raise KeyError("preview expired")
-        self.session.enqueue(intent)
+        if self.uplink.has_stop():
+            raise ValueError("STOP is on the link; wait for it")
+        about = describe(intent)
+        item = self.uplink.schedule("command", intent, about)
         return {
             "ok": True,
             "action": intent.action,
             "target": intent.target,
-            "about": describe(intent),
+            "about": about,
+            "uplink_s": item["delay_s"],
+            "delayed": item["delay_s"] > 0,
         }
 
     def cancel_preview(self, client_id: str, preview_id: str) -> None:
@@ -300,24 +331,44 @@ class PhoneController:
         with self._lock:
             self.previews.pop(preview_id, None)
 
-    def stop(self, t_tap: Optional[float] = None, why: str = "phone stop") -> dict:
+    def stop(
+        self,
+        t_tap: Optional[float] = None,
+        why: str = "phone stop",
+        immediate: bool = False,
+    ) -> dict:
+        """STOP bypasses the command queue.
+
+        The phone button still waits out the one-way link, because that packet
+        has to cross the ground route. The dead-man publishes immediately: the
+        phone is already gone, and the watchdog sits next to the sim.
+        """
         entered = time.time()
-        result = self.session.stop(why)
-        published = getattr(self.backend, "stop_published_at", None) or entered
-        out = {
+        self.uplink.cancel_commands()
+        if immediate or not self.link.enabled:
+            self.uplink.cancel_all()
+            result = self.session.stop(why)
+            return self._stop_report(result, entered, t_tap)
+        self.session.drop_queued()
+        item = self.uplink.schedule("stop", why, "STOP")
+        if item["delivered"]:
+            result = getattr(self, "_last_stop_result", None)
+            return self._stop_report(result, entered, t_tap)
+        return {
             "ok": True,
-            "ack": result.name,
-            "message": result.message,
+            "ack": "PENDING",
+            "message": "stop is on the link",
             "via": getattr(self.backend, "last_stop_via", "primary"),
-            "server_to_publish_ms": (published - entered) * 1000.0,
+            "delayed": True,
+            "uplink_s": item["delay_s"],
+            "server_to_publish_ms": None,
         }
-        if t_tap is not None:
-            out["tap_to_publish_ms"] = published * 1000.0 - float(t_tap)
-        return out
 
     def status(self, client_id: str) -> dict:
         self.beat(client_id)
-        pose = self.backend.current_pose()
+        self.uplink.poll()
+        self._poses.push(self.backend.current_pose())
+        age, pose = self._poses.latest()
         last = self.session.results[-1] if self.session.results else None
         lines = []
         return {
@@ -334,6 +385,10 @@ class PhoneController:
             "lines": lines,
             "dead_man_s": self.last_dead_man_s,
             "dead_man_count": self.dead_man_count,
+            "link": self.link.public(),
+            "telemetry_age_s": None if age is None else age,
+            "uplink": self.uplink.snapshot(),
+            "link_error": self.link_error,
         }
 
     def note_lines(self, lines) -> None:
@@ -341,7 +396,11 @@ class PhoneController:
         self._lines = lines
 
     def _watchdog(self) -> None:
+        # Poll the uplink here so a packet is released even when the page is
+        # not asking for status. The heartbeat below is the LAN poll, not the
+        # ground-link delay: HCI_HEARTBEAT_S stays 2s when the preset is 1–3s.
         while not self._closed.wait(0.05):
+            self.uplink.poll()
             with self._lock:
                 cid = self.controller_id
                 beat = self.last_beat
@@ -354,11 +413,61 @@ class PhoneController:
                 if self.controller_id != cid:
                     continue
                 self.controller_id = None
-            if self.session.busy:
+            if self.session.busy or self.uplink.snapshot() is not None:
                 self.last_dead_man_s = gap
                 self.dead_man_count += 1
                 log.warning("dead-man after %.2fs", gap)
-                self.stop(why="dead-man")
+                self.stop(why="dead-man", immediate=True)
+
+    def _planning_pose(self):
+        """Pose the operator is looking at. A delayed link must not plan on a newer one."""
+        if not self.link.enabled:
+            return self.backend.current_pose()
+        _age, pose = self._poses.latest()
+        if pose is None:
+            raise ValueError("telemetry is not ready")
+        return pose
+
+    def _deliver(self, item: dict) -> None:
+        if item["kind"] == "stop":
+            self._last_stop_result = self.session.stop(str(item["payload"]))
+            return
+        intent = item["payload"]
+        if intent.action == "fly_path" and not self._path_still_safe(intent):
+            self.link_error = "that tap is no longer safe; it was not flown"
+            self.session.echo("  rejected on release: %s" % self.link_error)
+            return
+        self.link_error = None
+        self.session.enqueue(intent)
+
+    def _path_still_safe(self, intent: Intent) -> bool:
+        """Re-check a tap against the fresh pose before it is allowed to fly."""
+        pose = self.backend.current_pose()
+        if pose is None or not intent.waypoints:
+            return False
+        import zones
+
+        keepin, keepout = zones.load_zones()
+        start = [float(v) for v in pose[0]]
+        if not zones.body_clear(start, keepin, keepout):
+            return False
+        goal = intent.waypoints[-1]["pos"]
+        return zones.plan_path(start, goal, keepin, keepout) is not None
+
+    def _stop_report(self, result, entered: float, t_tap: Optional[float]) -> dict:
+        published = getattr(self.backend, "stop_published_at", None) or entered
+        out = {
+            "ok": True,
+            "ack": result.name,
+            "message": result.message,
+            "via": getattr(self.backend, "last_stop_via", "primary"),
+            "delayed": False,
+            "uplink_s": 0.0,
+            "server_to_publish_ms": (published - entered) * 1000.0,
+        }
+        if t_tap is not None:
+            out["tap_to_publish_ms"] = published * 1000.0 - float(t_tap)
+        return out
 
 
 def make_session(backend: ac.Backend, locations: dict, image_dir: str = "images"):

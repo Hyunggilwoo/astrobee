@@ -14,6 +14,9 @@ WEB_BACKEND = "ros1"
 WEB_BIND = "0.0.0.0"
 WEB_PORT = 8090
 HEARTBEAT_S = 2.0
+# Phone-to-sim one-way delay. Presets: off, iss-short (1s), iss-typical (2s),
+# iss-long (3s). HCI_LINK_DELAY_S overrides the preset. The 2s heartbeat is
+# the LAN poll and does not grow with this delay.
 
 # Typed relay between the Noetic sim and the Jazzy client. Localhost only.
 BRIDGE_HOST = "127.0.0.1"

@@ -40,6 +40,8 @@
   var readback = document.getElementById("readback");
   var heard = document.getElementById("heard");
   var statusEl = document.getElementById("status");
+  var linkEl = document.getElementById("link");
+  var linkPreset = document.getElementById("link-preset");
   var poseEl = document.getElementById("pose");
   var roleEl = document.getElementById("role");
   var cam = document.getElementById("cam");
@@ -162,7 +164,11 @@
       readback.hidden = true;
       previewId = "";
       pending = body.about || body.action || "command";
-      statusEl.textContent = "Moving. " + pending;
+      if (body.delayed) {
+        statusEl.textContent = "In flight. " + pending;
+      } else {
+        statusEl.textContent = "Moving. " + pending;
+      }
     }).catch(function (err) { statusEl.textContent = err.message; });
   });
 
@@ -176,8 +182,14 @@
     var tTap = Date.now();
     post("/api/stop", { t_tap: tTap }).then(function (body) {
       readback.hidden = true;
-      var ms = body.tap_to_publish_ms;
-      window.__stopNote = "STOP " + (ms == null ? "?" : Math.round(ms) + " ms") + ".";
+      pending = "";
+      if (body.delayed) {
+        window.__stopNote = "";
+        statusEl.textContent = "In flight. STOP";
+      } else {
+        var ms = body.tap_to_publish_ms;
+        window.__stopNote = "STOP " + (ms == null ? "?" : Math.round(ms) + " ms") + ".";
+      }
     }).catch(function (err) { statusEl.textContent = err.message; });
   });
 
@@ -192,12 +204,30 @@
         ? pose.position.map(function (n) { return Number(n).toFixed(2); }).join("  ")
         : "pose —";
       var activity = body.activity;
+      var uplink = body.uplink;
+      var link = body.link || {};
+      var age = body.telemetry_age_s;
+      var ageText = age == null ? "—" : (age < 0.05 ? "live" : Number(age).toFixed(1) + "s");
+      if (linkEl) linkEl.textContent = (link.label || "Link") + " · telemetry " + ageText;
+      if (linkPreset) {
+        linkPreset.disabled = role !== "controller";
+        if (document.activeElement !== linkPreset && link.preset) {
+          linkPreset.value = link.preset;
+        }
+      }
       var line;
-      if (activity && body.busy) {
+      if (uplink && uplink.label) {
+        var remain = uplink.remaining_s == null ? "" : " " + Number(uplink.remaining_s).toFixed(1) + "s";
+        line = "In flight. " + uplink.label + remain;
+        pending = "";
+      } else if (activity && body.busy) {
         var what = activity.label || activity.action || "command";
         if (activity.step) what += " — " + activity.step + " " + activity.ack;
         line = "Moving. " + what;
         pending = "";
+      } else if (body.link_error && !body.busy) {
+        pending = "";
+        line = "Idle. " + body.link_error;
       } else if (pending && (body.busy || (body.last || "") === heldLast)) {
         // Confirmed, but this poll can arrive before the worker is marked busy.
         // Keep the command just sent until the previous summary actually changes.
@@ -212,6 +242,14 @@
       cam.src = "/api/camera.png?t=" + Date.now();
     }).catch(function () {});
     setTimeout(poll, 500);
+  }
+
+  if (linkPreset) {
+    linkPreset.addEventListener("change", function () {
+      post("/api/link", { preset: linkPreset.value }).catch(function (err) {
+        statusEl.textContent = err.message;
+      });
+    });
   }
 
   var talk = document.getElementById("talk");

@@ -123,6 +123,7 @@ services:
       HCI_WEB_BIND: 0.0.0.0
       HCI_WEB_PORT: "8090"
       HCI_HEARTBEAT_S: ${HCI_HEARTBEAT_S:-2}
+      HCI_LINK_PRESET: ${HCI_LINK_PRESET:-off}
       HCI_LOG_DIR: /hci/logs
       HCI_IMAGE_DIR: /hci/logs/images
       PYTHONDONTWRITEBYTECODE: "1"
